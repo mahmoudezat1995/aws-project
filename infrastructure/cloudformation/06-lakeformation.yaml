@@ -1,0 +1,118 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  OmniRetail Serverless Data Lake - Stack 06: Lake Formation governance.
+  Registers the curated zone with Lake Formation and defines fine-grained access:
+    * Analysts get column-masked SELECT (PII columns excluded).
+    * Regional managers get a row-level filter limiting them to their region.
+  Imports the curated bucket and Glue role from earlier stacks.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: omniretail
+  DataLakeAdminArn:
+    Type: String
+    Description: IAM principal ARN to register as a Lake Formation data-lake admin.
+  AnalystRoleArn:
+    Type: String
+    Description: IAM role for analysts (column-masked, all regions).
+  RegionManagerRoleArn:
+    Type: String
+    Description: IAM role for a regional manager (row-filtered to one region).
+  ManagerRegion:
+    Type: String
+    Default: US-WEST
+    AllowedValues: [US-WEST, US-EAST, EU-CENTRAL, APAC]
+    Description: Region the RegionManager role is allowed to see.
+
+Resources:
+
+  DataLakeSettings:
+    Type: AWS::LakeFormation::DataLakeSettings
+    Properties:
+      Admins:
+        - DataLakePrincipalIdentifier: !Ref DataLakeAdminArn
+      # Turn OFF the IAMAllowedPrincipals fallback so LF grants are actually enforced.
+      MutationType: REPLACE
+      CreateDatabaseDefaultPermissions: []
+      CreateTableDefaultPermissions: []
+
+  # Register the curated S3 location with Lake Formation (LF-managed access).
+  CuratedLocation:
+    Type: AWS::LakeFormation::Resource
+    Properties:
+      ResourceArn:
+        Fn::ImportValue: !Sub "${ProjectName}-CuratedBucketArn"
+      UseServiceLinkedRole: true
+
+  # The Glue ETL role still needs data-location permission to write curated data.
+  GlueDataLocationPermission:
+    Type: AWS::LakeFormation::PrincipalPermissions
+    DependsOn: CuratedLocation
+    Properties:
+      Principal:
+        DataLakePrincipalIdentifier:
+          Fn::ImportValue: !Sub "${ProjectName}-GlueRoleArn"
+      Resource:
+        DataLocation:
+          CatalogId: !Ref AWS::AccountId
+          ResourceArn:
+            Fn::ImportValue: !Sub "${ProjectName}-CuratedBucketArn"
+      Permissions: [DATA_LOCATION_ACCESS]
+      PermissionsWithGrantOption: []
+
+  # ---- Column-level security: analysts see everything EXCEPT PII columns. ----
+  AnalystColumnMaskedGrant:
+    Type: AWS::LakeFormation::PrincipalPermissions
+    Properties:
+      Principal:
+        DataLakePrincipalIdentifier: !Ref AnalystRoleArn
+      Resource:
+        TableWithColumns:
+          CatalogId: !Ref AWS::AccountId
+          DatabaseName: !Sub "${ProjectName}_curated"
+          Name: transactions
+          ColumnWildcard:
+            ExcludedColumnNames:
+              - customer_email
+              - card_token
+      Permissions: [SELECT]
+      PermissionsWithGrantOption: []
+
+  # ---- Row-level security: a data cells filter scoped to one region. ----
+  RegionRowFilter:
+    Type: AWS::LakeFormation::DataCellsFilter
+    Properties:
+      TableCatalogId: !Ref AWS::AccountId
+      DatabaseName: !Sub "${ProjectName}_curated"
+      TableName: transactions
+      Name: !Sub "${ProjectName}-region-filter-${ManagerRegion}"
+      RowFilter:
+        FilterExpression: !Sub "region = '${ManagerRegion}'"
+      ColumnWildcard:
+        ExcludedColumnNames:
+          - customer_email
+          - card_token
+
+  RegionManagerGrant:
+    Type: AWS::LakeFormation::PrincipalPermissions
+    DependsOn: RegionRowFilter
+    Properties:
+      Principal:
+        DataLakePrincipalIdentifier: !Ref RegionManagerRoleArn
+      Resource:
+        DataCellsFilter:
+          TableCatalogId: !Ref AWS::AccountId
+          DatabaseName: !Sub "${ProjectName}_curated"
+          TableName: transactions
+          Name: !Sub "${ProjectName}-region-filter-${ManagerRegion}"
+      Permissions: [SELECT]
+      PermissionsWithGrantOption: []
+
+Outputs:
+  RowFilterName:
+    Value: !Ref RegionRowFilter
+    Description: Name of the row-level data cells filter applied to curated.transactions.
+  DataLakeAdmin:
+    Value: !Ref DataLakeAdminArn
+    Description: Principal registered as the Lake Formation data-lake administrator.

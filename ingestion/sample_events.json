@@ -1,0 +1,117 @@
+[
+  {
+    "order_id": "07a0ca6e-0822-e8f3-6c03-1199972a8469",
+    "transaction_ts": "2026-07-03T14:58:13Z",
+    "channel": "ONLINE",
+    "store_id": null,
+    "region": "EU-CENTRAL",
+    "customer": {
+      "customer_id": "CUST-001906",
+      "email": "omar.smith1906@example.com",
+      "loyalty_tier": "SILVER"
+    },
+    "payment": {
+      "method": "CARD",
+      "card_token": "tok_b74d0fb132e70629"
+    },
+    "currency": "EUR",
+    "items": [
+      {
+        "sku": "SKU-1002",
+        "product_name": "Nimbus Bluetooth Speaker",
+        "category": "Electronics",
+        "quantity": 1,
+        "unit_price": 49.99,
+        "line_revenue": 49.99
+      }
+    ],
+    "item_count": 1,
+    "subtotal": 49.99,
+    "discount_amount": 7.5,
+    "tax_amount": 3.4,
+    "net_revenue": 42.49,
+    "order_total": 45.89
+  },
+  {
+    "order_id": "11ce5dd2-b45e-d1f0-3139-d32c93cd59bf",
+    "transaction_ts": "2026-07-09T16:13:31Z",
+    "channel": "IN_STORE",
+    "store_id": "STORE-003",
+    "region": "US-WEST",
+    "customer": {
+      "customer_id": "CUST-000654",
+      "email": "sara.garcia654@example.com",
+      "loyalty_tier": "GOLD"
+    },
+    "payment": {
+      "method": "CASH",
+      "card_token": null
+    },
+    "currency": "USD",
+    "items": [
+      {
+        "sku": "SKU-4001",
+        "product_name": "PureBrew Coffee Maker",
+        "category": "Home",
+        "quantity": 1,
+        "unit_price": 64.99,
+        "line_revenue": 64.99
+      }
+    ],
+    "item_count": 1,
+    "subtotal": 64.99,
+    "discount_amount": 9.75,
+    "tax_amount": 4.42,
+    "net_revenue": 55.24,
+    "order_total": 59.66
+  },
+  {
+    "order_id": "fc3e058b-e0f3-eab0-5cec-4eb5edd96831",
+    "transaction_ts": "2026-06-29T21:27:22Z",
+    "channel": "ONLINE",
+    "store_id": null,
+    "region": "US-EAST",
+    "customer": {
+      "customer_id": "CUST-000475",
+      "email": "diego.smith475@example.com",
+      "loyalty_tier": "NONE"
+    },
+    "payment": {
+      "method": "CARD",
+      "card_token": "tok_15ed626914296c07"
+    },
+    "currency": "USD",
+    "items": [
+      {
+        "sku": "SKU-4001",
+        "product_name": "PureBrew Coffee Maker",
+        "category": "Home",
+        "quantity": 3,
+        "unit_price": 64.99,
+        "line_revenue": 194.97
+      },
+      {
+        "sku": "SKU-4001",
+        "product_name": "PureBrew Coffee Maker",
+        "category": "Home",
+        "quantity": 2,
+        "unit_price": 64.99,
+        "line_revenue": 129.98
+      },
+      {
+        "sku": "SKU-4002",
+        "product_name": "GlowNest Smart Bulb 4-Pack",
+        "category": "Home",
+        "quantity": 1,
+        "unit_price": 34.99,
+        "line_revenue": 34.99
+      }
+    ],
+    "item_count": 3,
+    "subtotal": 359.94,
+    "discount_amount": 0.0,
+    "tax_amount": 28.8,
+    "net_revenue": 359.94,
+    "order_total": 388.74
+  }
+]

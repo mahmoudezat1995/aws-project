@@ -1,0 +1,182 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  OmniRetail Serverless Data Lake - Stack 02: Ingestion.
+  Amazon Data Firehose (formerly Kinesis Data Firehose) delivery stream
+  (DirectPut) with an inline Lambda transform, GZIP compression, buffering and
+  dynamic partitioning into the raw zone. Imports the raw bucket and KMS key
+  from Stack 01.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: omniretail
+  BufferIntervalSeconds:
+    Type: Number
+    Default: 60
+    Description: Firehose buffer flush interval (seconds).
+  BufferSizeMB:
+    Type: Number
+    Default: 128
+    Description: Firehose buffer size (MB).
+
+Resources:
+
+  TransformLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-firehose-transform-role"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+
+  # Compact inline copy of ingestion/firehose_transform_lambda.py (keeps the stack self-contained).
+  TransformFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-firehose-transform"
+      Runtime: python3.13   # current GA runtime (supported to 2029)
+      Handler: index.handler
+      Timeout: 60
+      MemorySize: 256
+      Role: !GetAtt TransformLambdaRole.Arn
+      Code:
+        ZipFile: |
+          import base64, json
+          from datetime import datetime, timezone
+
+          def handler(event, context):
+              now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+              ingest_date = now[:10]
+              out = []
+              for r in event["records"]:
+                  rid = r["recordId"]
+                  try:
+                      payload = base64.b64decode(r["data"]).decode("utf-8").strip()
+                      if not payload:
+                          out.append({"recordId": rid, "result": "Dropped", "data": r["data"]})
+                          continue
+                      order = json.loads(payload)
+                      order["ingest_ts"] = now
+                      order["ingest_date"] = ingest_date
+                      data = (json.dumps(order, separators=(",", ":")) + "\n").encode("utf-8")
+                      out.append({
+                          "recordId": rid,
+                          "result": "Ok",
+                          "data": base64.b64encode(data).decode("utf-8"),
+                          "metadata": {"partitionKeys": {"ingest_date": ingest_date}},
+                      })
+                  except (ValueError, KeyError):
+                      out.append({"recordId": rid, "result": "ProcessingFailed", "data": r["data"]})
+              return {"records": out}
+
+  DeliveryLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/kinesisfirehose/${ProjectName}-raw-ingestion"
+      RetentionInDays: 30
+
+  DeliveryLogStream:
+    Type: AWS::Logs::LogStream
+    Properties:
+      LogGroupName: !Ref DeliveryLogGroup
+      LogStreamName: S3Delivery
+
+  FirehoseRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-firehose-delivery-role"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: firehose.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: firehose-delivery
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: S3Delivery
+                Effect: Allow
+                Action:
+                  - s3:AbortMultipartUpload
+                  - s3:GetBucketLocation
+                  - s3:GetObject
+                  - s3:ListBucket
+                  - s3:ListBucketMultipartUploads
+                  - s3:PutObject
+                Resource:
+                  - Fn::ImportValue: !Sub "${ProjectName}-RawBucketArn"
+                  - !Sub
+                    - "${Arn}/*"
+                    - Arn:
+                        Fn::ImportValue: !Sub "${ProjectName}-RawBucketArn"
+              - Sid: InvokeTransform
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt TransformFunction.Arn
+              - Sid: UseKmsKey
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:GenerateDataKey
+                Resource:
+                  Fn::ImportValue: !Sub "${ProjectName}-KmsKeyArn"
+              - Sid: Logging
+                Effect: Allow
+                Action:
+                  - logs:PutLogEvents
+                Resource: !GetAtt DeliveryLogGroup.Arn
+
+  # Resource type keeps the "KinesisFirehose" prefix even after the Amazon Data Firehose rename.
+  DeliveryStream:
+    Type: AWS::KinesisFirehose::DeliveryStream
+    Properties:
+      DeliveryStreamName: !Sub "${ProjectName}-raw-ingestion"
+      DeliveryStreamType: DirectPut
+      ExtendedS3DestinationConfiguration:
+        BucketARN:
+          Fn::ImportValue: !Sub "${ProjectName}-RawBucketArn"
+        RoleARN: !GetAtt FirehoseRole.Arn
+        Prefix: "raw/transactions/ingest_date=!{partitionKeyFromLambda:ingest_date}/"
+        ErrorOutputPrefix: "raw/_errors/!{firehose:error-output-type}/"
+        CompressionFormat: GZIP
+        BufferingHints:
+          IntervalInSeconds: !Ref BufferIntervalSeconds
+          SizeInMBs: !Ref BufferSizeMB
+        DynamicPartitioningConfiguration:
+          Enabled: true
+        EncryptionConfiguration:
+          KMSEncryptionConfig:
+            AWSKMSKeyARN:
+              Fn::ImportValue: !Sub "${ProjectName}-KmsKeyArn"
+        CloudWatchLoggingOptions:
+          Enabled: true
+          LogGroupName: !Ref DeliveryLogGroup
+          LogStreamName: !Ref DeliveryLogStream
+        ProcessingConfiguration:
+          Enabled: true
+          Processors:
+            - Type: Lambda
+              Parameters:
+                - ParameterName: LambdaArn
+                  ParameterValue: !GetAtt TransformFunction.Arn
+                - ParameterName: RoleArn
+                  ParameterValue: !GetAtt FirehoseRole.Arn
+
+Outputs:
+  DeliveryStreamName:
+    Value: !Ref DeliveryStream
+    Export:
+      Name: !Sub "${ProjectName}-DeliveryStreamName"
+  DeliveryStreamArn:
+    Value: !GetAtt DeliveryStream.Arn
+    Export:
+      Name: !Sub "${ProjectName}-DeliveryStreamArn"

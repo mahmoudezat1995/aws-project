@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# AWS / build artifacts
+*.zip
+.aws-sam/
+packaged-*.yaml
+cdk.out/
+
+# Athena / Spark local output
+spark-warehouse/
+metastore_db/
+derby.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Playwright scratch output (diagram/dashboard rendering)
+.playwright-mcp/
+
+# Keep the curated sample data, ignore bulk local generation
+data/local/
+*.gz
+*.parquet

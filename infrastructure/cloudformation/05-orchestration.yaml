@@ -1,0 +1,72 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  OmniRetail Serverless Data Lake - Stack 05: Orchestration.
+  An EventBridge Scheduler schedule that starts the Glue Workflow on a cadence,
+  using a universal (AWS SDK) target -> glue:StartWorkflowRun. Imports the
+  workflow name from Stack 03.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: omniretail
+  ScheduleExpression:
+    Type: String
+    Default: "rate(1 hour)"
+    Description: EventBridge Scheduler expression (rate(...) or cron(...)).
+  ScheduleTimezone:
+    Type: String
+    Default: "UTC"
+
+Resources:
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-scheduler-role"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: start-glue-workflow
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: glue:StartWorkflowRun
+                Resource: !Sub
+                  - "arn:${AWS::Partition}:glue:${AWS::Region}:${AWS::AccountId}:workflow/${Workflow}"
+                  - Workflow:
+                      Fn::ImportValue: !Sub "${ProjectName}-WorkflowName"
+
+  PipelineSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub "${ProjectName}-pipeline-schedule"
+      Description: Triggers the OmniRetail Glue pipeline workflow on a schedule.
+      FlexibleTimeWindow:
+        Mode: 'OFF'
+      ScheduleExpression: !Ref ScheduleExpression
+      ScheduleExpressionTimezone: !Ref ScheduleTimezone
+      State: ENABLED
+      Target:
+        Arn: !Sub "arn:${AWS::Partition}:scheduler:::aws-sdk:glue:startWorkflowRun"
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: !Sub
+          - '{"Name": "${Workflow}"}'
+          - Workflow:
+              Fn::ImportValue: !Sub "${ProjectName}-WorkflowName"
+        RetryPolicy:
+          MaximumRetryAttempts: 2
+
+Outputs:
+  ScheduleName:
+    Value: !Ref PipelineSchedule
+    Export:
+      Name: !Sub "${ProjectName}-ScheduleName"

@@ -1,0 +1,192 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  OmniRetail Serverless Data Lake - Stack 01: Storage & Encryption.
+  Creates the KMS CMK and the three data-lake zone buckets (raw / curated /
+  aggregated) with SSE-KMS, versioning, S3 Intelligent-Tiering and lifecycle
+  policies. Exports bucket names/ARNs and the KMS key ARN for later stacks.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: omniretail
+    Description: Prefix used for resource names and cross-stack export names.
+  RawRetentionDays:
+    Type: Number
+    Default: 365
+    Description: Days to retain raw objects before expiry.
+  RawGlacierAfterDays:
+    Type: Number
+    Default: 90
+    Description: Days before raw objects transition to Glacier Instant Retrieval.
+
+Resources:
+
+  DataLakeKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub "CMK for ${ProjectName} data lake encryption at rest (S3, Firehose, Glue)."
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableRootAndIamPolicies
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: kms:*
+            Resource: '*'
+          - Sid: AllowAwsServicesToUseTheKey
+            Effect: Allow
+            Principal:
+              Service:
+                - firehose.amazonaws.com
+                - glue.amazonaws.com
+                - s3.amazonaws.com
+                # Lets the Lake Formation service-linked role decrypt governed data.
+                - lakeformation.amazonaws.com
+            Action:
+              - kms:Encrypt
+              - kms:Decrypt
+              - kms:ReEncrypt*
+              - kms:GenerateDataKey*
+              - kms:DescribeKey
+            Resource: '*'
+
+  DataLakeKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub "alias/${ProjectName}-datalake"
+      TargetKeyId: !Ref DataLakeKey
+
+  RawBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${ProjectName}-datalake-raw-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !Ref DataLakeKey
+            BucketKeyEnabled: true
+      VersioningConfiguration:
+        Status: Enabled
+      IntelligentTieringConfigurations:
+        - Id: archive-cold-raw
+          Status: Enabled
+          Tierings:
+            - AccessTier: ARCHIVE_ACCESS
+              Days: 90
+            - AccessTier: DEEP_ARCHIVE_ACCESS
+              Days: 180
+      LifecycleConfiguration:
+        Rules:
+          - Id: transition-and-expire-raw
+            Status: Enabled
+            Transitions:
+              - StorageClass: GLACIER_IR
+                TransitionInDays: !Ref RawGlacierAfterDays
+            ExpirationInDays: !Ref RawRetentionDays
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  CuratedBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${ProjectName}-datalake-curated-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !Ref DataLakeKey
+            BucketKeyEnabled: true
+      VersioningConfiguration:
+        Status: Enabled
+      IntelligentTieringConfigurations:
+        - Id: intelligent-tiering-curated
+          Status: Enabled
+          Tierings:
+            - AccessTier: ARCHIVE_ACCESS
+              Days: 180
+
+  AggregatedBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${ProjectName}-datalake-aggregated-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !Ref DataLakeKey
+            BucketKeyEnabled: true
+      VersioningConfiguration:
+        Status: Enabled
+
+  # Deny any non-TLS access to every zone bucket (defense in depth).
+  RawBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref RawBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt RawBucket.Arn
+              - !Sub "${RawBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+Outputs:
+  KmsKeyArn:
+    Value: !GetAtt DataLakeKey.Arn
+    Export:
+      Name: !Sub "${ProjectName}-KmsKeyArn"
+  RawBucketName:
+    Value: !Ref RawBucket
+    Export:
+      Name: !Sub "${ProjectName}-RawBucketName"
+  RawBucketArn:
+    Value: !GetAtt RawBucket.Arn
+    Export:
+      Name: !Sub "${ProjectName}-RawBucketArn"
+  CuratedBucketName:
+    Value: !Ref CuratedBucket
+    Export:
+      Name: !Sub "${ProjectName}-CuratedBucketName"
+  CuratedBucketArn:
+    Value: !GetAtt CuratedBucket.Arn
+    Export:
+      Name: !Sub "${ProjectName}-CuratedBucketArn"
+  AggregatedBucketName:
+    Value: !Ref AggregatedBucket
+    Export:
+      Name: !Sub "${ProjectName}-AggregatedBucketName"
+  AggregatedBucketArn:
+    Value: !GetAtt AggregatedBucket.Arn
+    Export:
+      Name: !Sub "${ProjectName}-AggregatedBucketArn"

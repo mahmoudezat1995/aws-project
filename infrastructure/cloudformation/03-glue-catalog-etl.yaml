@@ -1,0 +1,219 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  OmniRetail Serverless Data Lake - Stack 03: Glue Catalog & ETL.
+  Creates the three Glue databases, the raw crawler, two Spark ETL jobs
+  (curate, aggregate) and a Glue Workflow that chains crawler -> curate ->
+  aggregate. Imports buckets/KMS from Stack 01.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: omniretail
+  GlueScriptsBucket:
+    Type: String
+    Description: S3 bucket that holds the uploaded Glue job scripts.
+  GlueScriptsPrefix:
+    Type: String
+    Default: scripts/glue
+    Description: Key prefix under which curate_transactions.py and aggregate_kpis.py live.
+  GlueVersion:
+    Type: String
+    Default: '5.0'
+    Description: >
+      Glue runtime. 5.0 = Spark 3.5 / Python 3.11 (GA in all regions, ~32%
+      faster than 4.0); 5.1 is also available in major regions.
+
+Resources:
+
+  RawDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub "${ProjectName}_raw"
+
+  CuratedDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub "${ProjectName}_curated"
+
+  AggregatedDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub "${ProjectName}_aggregated"
+
+  GlueRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${ProjectName}-glue-etl-role"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSGlueServiceRole"
+      Policies:
+        - PolicyName: datalake-access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadWriteZones
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - Fn::ImportValue: !Sub "${ProjectName}-RawBucketArn"
+                  - !Sub ["${A}/*", { A: { "Fn::ImportValue": !Sub "${ProjectName}-RawBucketArn" } }]
+                  - Fn::ImportValue: !Sub "${ProjectName}-CuratedBucketArn"
+                  - !Sub ["${A}/*", { A: { "Fn::ImportValue": !Sub "${ProjectName}-CuratedBucketArn" } }]
+                  - Fn::ImportValue: !Sub "${ProjectName}-AggregatedBucketArn"
+                  - !Sub ["${A}/*", { A: { "Fn::ImportValue": !Sub "${ProjectName}-AggregatedBucketArn" } }]
+              - Sid: ReadScripts
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:s3:::${GlueScriptsBucket}"
+                  - !Sub "arn:${AWS::Partition}:s3:::${GlueScriptsBucket}/*"
+              - Sid: UseKmsKey
+                Effect: Allow
+                Action:
+                  - kms:Decrypt
+                  - kms:GenerateDataKey
+                Resource:
+                  Fn::ImportValue: !Sub "${ProjectName}-KmsKeyArn"
+
+  RawCrawler:
+    Type: AWS::Glue::Crawler
+    Properties:
+      Name: !Sub "${ProjectName}-raw-crawler"
+      Role: !GetAtt GlueRole.Arn
+      DatabaseName: !Ref RawDatabase
+      Targets:
+        S3Targets:
+          - Path: !Sub
+              - "s3://${Bucket}/raw/transactions/"
+              - Bucket:
+                  Fn::ImportValue: !Sub "${ProjectName}-RawBucketName"
+      SchemaChangePolicy:
+        UpdateBehavior: UPDATE_IN_DATABASE
+        DeleteBehavior: LOG
+      Configuration: '{"Version":1.0,"Grouping":{"TableGroupingPolicy":"CombineCompatibleSchemas"}}'
+
+  CurateJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub "${ProjectName}-curate-transactions"
+      Role: !GetAtt GlueRole.Arn
+      GlueVersion: !Ref GlueVersion
+      NumberOfWorkers: 2
+      WorkerType: G.1X
+      Command:
+        Name: glueetl
+        PythonVersion: '3'
+        ScriptLocation: !Sub "s3://${GlueScriptsBucket}/${GlueScriptsPrefix}/curate_transactions.py"
+      DefaultArguments:
+        "--job-language": "python"
+        "--job-bookmark-option": "job-bookmark-enable"
+        "--enable-metrics": "true"
+        "--enable-continuous-cloudwatch-log": "true"
+        "--RAW_DATABASE": !Ref RawDatabase
+        "--RAW_TABLE": "transactions"
+        "--CURATED_DATABASE": !Ref CuratedDatabase
+        "--CURATED_PATH": !Sub
+          - "s3://${Bucket}/"
+          - Bucket:
+              Fn::ImportValue: !Sub "${ProjectName}-CuratedBucketName"
+
+  AggregateJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub "${ProjectName}-aggregate-kpis"
+      Role: !GetAtt GlueRole.Arn
+      GlueVersion: !Ref GlueVersion
+      NumberOfWorkers: 2
+      WorkerType: G.1X
+      Command:
+        Name: glueetl
+        PythonVersion: '3'
+        ScriptLocation: !Sub "s3://${GlueScriptsBucket}/${GlueScriptsPrefix}/aggregate_kpis.py"
+      DefaultArguments:
+        "--job-language": "python"
+        "--enable-metrics": "true"
+        "--enable-continuous-cloudwatch-log": "true"
+        "--CURATED_DATABASE": !Ref CuratedDatabase
+        "--AGGREGATED_DATABASE": !Ref AggregatedDatabase
+        "--AGGREGATED_PATH": !Sub
+          - "s3://${Bucket}/"
+          - Bucket:
+              Fn::ImportValue: !Sub "${ProjectName}-AggregatedBucketName"
+
+  PipelineWorkflow:
+    Type: AWS::Glue::Workflow
+    Properties:
+      Name: !Sub "${ProjectName}-pipeline"
+      Description: Crawl raw -> curate to Parquet -> aggregate KPIs.
+
+  StartTrigger:
+    Type: AWS::Glue::Trigger
+    Properties:
+      Name: !Sub "${ProjectName}-start"
+      Type: ON_DEMAND
+      WorkflowName: !Ref PipelineWorkflow
+      Actions:
+        - CrawlerName: !Ref RawCrawler
+
+  AfterCrawlTrigger:
+    Type: AWS::Glue::Trigger
+    Properties:
+      Name: !Sub "${ProjectName}-after-crawl"
+      Type: CONDITIONAL
+      WorkflowName: !Ref PipelineWorkflow
+      StartOnCreation: true
+      Predicate:
+        Conditions:
+          - LogicalOperator: EQUALS
+            CrawlerName: !Ref RawCrawler
+            CrawlState: SUCCEEDED
+      Actions:
+        - JobName: !Ref CurateJob
+
+  AfterCurateTrigger:
+    Type: AWS::Glue::Trigger
+    Properties:
+      Name: !Sub "${ProjectName}-after-curate"
+      Type: CONDITIONAL
+      WorkflowName: !Ref PipelineWorkflow
+      StartOnCreation: true
+      Predicate:
+        Conditions:
+          - LogicalOperator: EQUALS
+            JobName: !Ref CurateJob
+            State: SUCCEEDED
+      Actions:
+        - JobName: !Ref AggregateJob
+
+Outputs:
+  WorkflowName:
+    Value: !Ref PipelineWorkflow
+    Export:
+      Name: !Sub "${ProjectName}-WorkflowName"
+  GlueRoleArn:
+    Value: !GetAtt GlueRole.Arn
+    Export:
+      Name: !Sub "${ProjectName}-GlueRoleArn"
+  RawDatabaseName:
+    Value: !Ref RawDatabase
+    Export:
+      Name: !Sub "${ProjectName}-RawDatabaseName"

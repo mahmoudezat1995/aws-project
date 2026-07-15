@@ -1,0 +1,77 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  OmniRetail Serverless Data Lake - Stack 04: Athena.
+  Creates a dedicated results bucket (KMS-encrypted, 30-day lifecycle) and an
+  Athena workgroup that enforces the result location, SSE-KMS encryption, query
+  result reuse and a per-query bytes-scanned guardrail. Imports the KMS key from
+  Stack 01.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: omniretail
+  BytesScannedCutoffBytes:
+    Type: Number
+    Default: 10737418240
+    MinValue: 10485760
+    Description: >
+      Per-query data-scanned ceiling in BYTES enforced by the workgroup.
+      Default 10737418240 = 10 GiB; minimum allowed by Athena is 10 MiB.
+
+Resources:
+
+  AthenaResultsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${ProjectName}-athena-results-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID:
+                Fn::ImportValue: !Sub "${ProjectName}-KmsKeyArn"
+            BucketKeyEnabled: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-query-results
+            Status: Enabled
+            ExpirationInDays: 30
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 3
+
+  AnalyticsWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Sub "${ProjectName}-analytics"
+      Description: OmniRetail analytics workgroup with cost guardrails.
+      State: ENABLED
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: !Ref BytesScannedCutoffBytes
+        RequesterPaysEnabled: false
+        ResultConfiguration:
+          OutputLocation: !Sub "s3://${AthenaResultsBucket}/query-results/"
+          EncryptionConfiguration:
+            EncryptionOption: SSE_KMS
+            KmsKey:
+              Fn::ImportValue: !Sub "${ProjectName}-KmsKeyArn"
+        EngineVersion:
+          SelectedEngineVersion: AUTO
+
+Outputs:
+  WorkGroupName:
+    Value: !Ref AnalyticsWorkGroup
+    Export:
+      Name: !Sub "${ProjectName}-AthenaWorkGroup"
+  AthenaResultsBucketName:
+    Value: !Ref AthenaResultsBucket
+    Export:
+      Name: !Sub "${ProjectName}-AthenaResultsBucketName"
